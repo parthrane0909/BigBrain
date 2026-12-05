@@ -1,0 +1,24 @@
+# Vector-Brain — PostgreSQL 16 + pgvector
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: vector-brain-db
+    # NOTE: If vector-brain-db already exists, do NOT run `docker compose up`.
+    # Reuse it; this compose file is only for fresh setups. Never `down -v`.
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vb
+      POSTGRES_PASSWORD: vb
+      POSTGRES_DB: vectorbrain
+    ports:
+      - "5433:5432"
+    volumes:
+      - vector-brain-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vb -d vectorbrain"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  vector-brain-pgdata:

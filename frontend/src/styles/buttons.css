@@ -1,0 +1,85 @@
+/* Dynamic buttons — REQUIREMENTS §14.5 */
+.btn {
+  --btn-bg: var(--surface);
+  --btn-fg: var(--espresso);
+  --btn-border: var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  cursor: pointer;
+  transition:
+    transform var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+  box-shadow: var(--shadow-sm);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-2px) scale(1.01);
+  box-shadow: var(--shadow);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.btn:disabled, .btn.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.btn.is-loading { cursor: progress; }
+
+.btn--primary {
+  --btn-bg: var(--espresso);
+  --btn-fg: var(--warm-ivory);
+  --btn-border: var(--espresso);
+}
+.btn--primary:hover:not(:disabled) { --btn-bg: #241f1a; }
+
+.btn--accent {
+  --btn-bg: var(--dusty-terracotta);
+  --btn-fg: #fffaf3;
+  --btn-border: var(--dusty-terracotta);
+}
+
+.btn--ghost { --btn-bg: transparent; --btn-border: transparent; box-shadow: none; }
+.btn--ghost:hover:not(:disabled) { --btn-bg: rgba(51,45,39,0.06); box-shadow: none; }
+
+.btn--subtle { --btn-bg: var(--surface-sunken); --btn-border: transparent; }
+.btn--danger { --btn-fg: var(--danger); --btn-border: rgba(181,83,60,0.35); }
+
+.btn--sm { padding: 7px 11px; font-size: 13px; border-radius: var(--radius-sm); }
+.btn--icon { padding: 8px; width: 36px; height: 36px; }
+
+.spinner {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid currentColor; border-top-color: transparent;
+  animation: spin 0.7s linear infinite; display: inline-block;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn { transition-duration: 1ms; }
+  .btn:hover:not(:disabled), .btn:active:not(:disabled) { transform: none; }
+  .spinner { animation-duration: 1.5s; }
+}

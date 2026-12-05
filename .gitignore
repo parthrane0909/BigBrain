@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+htmlcov/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+.turbo/
+
+# Environment and secrets (local only; never commit real credentials)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+
+# Local application data / runtime
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/**/*.pdf
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Build / coverage
+coverage/
+
+# OS + editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
