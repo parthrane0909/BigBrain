@@ -7,6 +7,8 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: {
     port: 5173,
+    // Cloudflare Quick Tunnels expose *.trycloudflare.com; allow ONLY that suffix (not `true`).
+    allowedHosts: [".trycloudflare.com"],
     proxy: { "/api": { target: "http://localhost:8000", changeOrigin: true } },
   },
   test: {

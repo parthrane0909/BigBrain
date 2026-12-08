@@ -4,6 +4,7 @@ import { api, streamChat } from "@/services/api";
 import { useSourcesStore } from "@/stores/sources";
 import type { Citation, Message } from "@/types";
 import CitationList from "@/components/CitationList.vue";
+import MarkdownContent from "@/components/MarkdownContent.vue";
 
 const props = defineProps<{ notebookId: string }>();
 const sources = useSourcesStore();
@@ -144,7 +145,6 @@ async function saveAsNote(m: Message) {
   } catch (e) { error.value = (e as Error).message; }
 }
 
-function preview(text: string, n = 90) { const t = text.trim(); return t.length > n ? t.slice(0, n) + "…" : t; }
 </script>
 
 <template>
@@ -164,7 +164,7 @@ function preview(text: string, n = 90) { const t = text.trim(); return t.length 
           <li v-for="(p, i) in filteredPrompts" :key="p.id">
             <button class="prompt" :class="{ 'prompt--on': p.id===activePromptId }" @click="jumpTo(p.id)" :title="p.content">
               <span class="prompt__n">{{ i + 1 }}</span>
-              <span class="prompt__text">{{ preview(p.content) }}</span>
+              <span class="prompt__text">{{ p.content }}</span>
             </button>
           </li>
         </ul>
@@ -192,7 +192,8 @@ function preview(text: string, n = 90) { const t = text.trim(); return t.length 
           class="msg" :class="`msg--${m.role}`"
         >
           <div class="msg__role">{{ m.role === 'user' ? 'You' : 'BigBrain' }}</div>
-          <div class="msg__body" v-if="m.content">{{ m.content }}</div>
+          <div v-if="m.content && m.role==='assistant'" class="msg__body msg__body--md"><MarkdownContent :content="m.content" /></div>
+          <div v-else-if="m.content" class="msg__body">{{ m.content }}</div>
           <div v-else-if="m.role==='assistant' && streaming" class="msg__body msg__body--pending"><span class="spinner" /> Thinking…</div>
           <CitationList v-if="m.role==='assistant' && m.citations.length" :citations="m.citations" :notebook-id="notebookId" />
           <div v-if="m.role==='assistant' && m.content && !streaming" class="msg__actions">
@@ -225,13 +226,13 @@ function preview(text: string, n = 90) { const t = text.trim(); return t.length 
 .prompts__toggle { position: absolute; right: -1px; top: 10px; z-index: 2; border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius-sm); width: 22px; height: 28px; cursor: pointer; color: var(--muted); }
 .prompts__body { display: flex; flex-direction: column; gap: 9px; padding: 12px; width: 100%; overflow: hidden; }
 .prompts__title { font-family: var(--font-display); font-size: 16px; margin: 0; }
-.prompts__search input { width: 100%; padding: 7px 9px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface-2); }
+.prompts__search input { width: 100%; padding: 7px 9px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface-2); font-family: var(--font-ui); font-size: 13px; color: var(--ink); }
 .prompts__list { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
-.prompt { width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: var(--radius-sm); padding: 8px 9px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; transition: var(--dur); }
+.prompt { width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: var(--radius-sm); padding: 8px 9px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; transition: var(--dur); font-family: var(--font-ui); color: var(--ink-soft); letter-spacing: normal; }
 .prompt:hover { background: rgba(51,45,39,0.06); }
 .prompt--on { background: var(--surface-sunken); border-color: var(--border-strong); }
-.prompt__n { font-size: 11px; color: var(--soft-olive); font-weight: 700; min-width: 14px; }
-.prompt__text { font-size: 12.5px; color: var(--espresso); line-height: 1.4; }
+.prompt__n { font-size: 11px; color: var(--soft-olive); font-weight: 600; min-width: 14px; line-height: 1.45; font-family: var(--font-ui); }
+.prompt__text { font-family: var(--font-ui); font-size: 13px; color: var(--espresso); line-height: 1.45; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .muted { color: var(--muted); font-size: 12.5px; }
 .sr-only { position: absolute; width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0; }
 
@@ -248,6 +249,7 @@ function preview(text: string, n = 90) { const t = text.trim(); return t.length 
 .msg--flash { background: rgba(169,183,160,0.25); }
 .msg__role { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin-bottom: 4px; }
 .msg__body { white-space: pre-wrap; line-height: 1.62; color: var(--ink); }
+.msg__body--md { white-space: normal; }
 .msg--user .msg__body { background: var(--surface-sunken); padding: 10px 14px; border-radius: var(--radius); }
 .msg--assistant .msg__body { font-size: 15.5px; }
 .msg__body--pending { color: var(--muted); display: flex; gap: 8px; align-items: center; }
