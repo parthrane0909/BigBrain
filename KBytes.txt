@@ -1,0 +1,609 @@
+Byte 1: What BigBrain is
+Builds on: None — starting point
+Connected to: README.md, REQUIREMENTS.md, backend/app, frontend/src
+File / Location: README.md
+In plain terms: BigBrain is a personal AI knowledge + research workspace; you make notebooks, add PDFs/text/notes/URLs, and ask questions answered from your sources with verifiable citations.
+Why it exists: Fragmented research + ungrounded AI answers; it centralizes sources and produces grounded, cited answers per isolated notebook. (Observed.)
+How it fits into the project: Product scope/feature contract the code implements.
+The code:
+# BigBrain
+**Your knowledge, connected and understood.**
+What is happening: README header; tagline shared in frontend/index.html + LibraryView.
+Byte 2: Modular-monolith architecture
+Builds on: Byte 1
+Connected to: backend/app/main.py, frontend/src, docs/architecture.md
+File / Location: docs/architecture.md
+In plain terms: One app, layered inside: thin FastAPI routes → services → SQLAlchemy → PostgreSQL; SPA talks over REST + SSE. No microservices/queue.
+Why it exists: Lightweight, single-user, local; clear separation of concerns. (Observed; no Celery/Redis/RabbitMQ/Elasticsearch; no Dockerfile; Docker Compose only runs PostgreSQL.)
+How it fits into the project: Frames which byte maps to which layer.
+The code:
+Vue3 SPA → FastAPI → services(ingestion/embeddings/retrieval/rag/llm/citations/documents/research) → PostgreSQL+pgvector; local FS
+What is happening: create_app() wires routers; services hold logic; DB persists; files stored on disk.
+Byte 3: Technology stack
+Builds on: Byte 2
+Connected to: backend/requirements.txt, frontend/package.json, docker-compose.yml
+File / Location: backend/requirements.txt, frontend/package.json
+In plain terms: Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2; Vue 3 + TS + Vite + Pinia + Router; PostgreSQL16 + pgvector; Docling; sentence-transformers all-MiniLM-L6-v2; Groq; SSE; Alembic. (Observed; versions in manifests; image pgvector/pgvector:pg16.)
+Why it exists: Specified mandated stack. 
+How it fits into the project: Frontend renders; backend orchestrates; PG stores; pgvector searches; Docling reads PDFs; embeddings match chunks; Groq writes; SSE streams; Alembic evolves schema.
+The code:
+fastapi==0.165.1  sqlalchemy==2.1.9  pydantic==2.14.4  docling==2.156.0  groq==1.7.0  sentence-transformers==6.3.0  pgvector==0.5.1
+What is happening: Pinned backend; frontend vue/pinia/vue-router, vitest/@vue/test-utils, vue-tsc, vite, eslint. No axios. No animation library. No auth library.
+Byte 4: Backend entry point + app factory
+Builds on: Bytes 1–3
+Connected to: backend/app/main.py, backend/app/api/routes/*, backend/app/core/config.py
+File / Location: backend/app/main.py
+In plain terms: main.py builds the FastAPI app, adds CORS, registers error handlers + 7 routers, runs startup warmup, exposes module-level app.
+Why it exists: Single composition root; logic lives in services. 
+How it fits into the project: uvicorn app.main:app. Lifespan logs, ensures UPLOAD_DIR, warms embedding model once, warns if GROQ_API_KEY missing; no paid Groq call at startup. (Observed.)
+The code:
+app.include_router(health.router); app.include_router(notebooks.router); app.include_router(folders.router)
+app.include_router(sources.router); app.include_router(chat.router); app.include_router(notes.router); app.include_router(research.router)
+What is happening: create_app() returns app; register_exception_handlers(app); CORS origins from comma-separated FRONTEND_ORIGIN.
+Byte 5: Configuration (Settings)
+Builds on: Byte 4
+Connected to: backend/app/core/config.py, .env.example, backend/.env, backend/.env.example
+File / Location: backend/app/core/config.py
+In plain terms: pydantic-settings Settings reads .env, env vars, defaults; cached settings singleton. .env is local-only + gitignored; no secrets in code. (Observed; backend/.env exists locally; key not shown.)
+Why it exists: 12-factor configuration; secrets server-side.
+How it fits into the project: DATABASE_URL, GROQ_API_KEY, GROQ_MODEL, GROQ_BASE_URL, EMBEDDING_MODEL, EMBEDDING_DIM=384, UPLOAD_DIR, MAX_UPLOAD_SIZE, FRONTEND_ORIGIN, BACKEND_HOST/PORT, RETRIEVAL_TOP_K=5, CHUNK_SIZE_TOKENS=800, CHUNK_OVERLAP_TOKENS=120, LLM_*, WEB_SEARCH_*. upload_path mkdir + resolve. groq_configured. Never sent to frontend. 
+The code:
+model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
+groq_base_url: str = "https://api.groq.com"
+embedding_model = "sentence-transformers/all-MiniLM-L6-v2"
+What is happening: No GROQ_API_KEY invented; empty → llm_not_configured; normalize_base_url prevents duplicated /openai/v1. Frontend .env not needed (Vite proxy; VITE_API_BASE).
+Byte 6: Structured errors
+Builds on: Byte 4
+Connected to: app/core/exceptions.py, routes
+File / Location: backend/app/core/exceptions.py
+In plain terms: AppError (+NotFoundError, ValidationError, ProcessingError, LLMNotConfigured, ProviderNotConfigured); handlers return {"error":{"code","message"}}; no stack/secrets; 404/422/500. (Observed.)
+Why it exists: Consistent client contract; hide internals. 
+How it fits into the project: document_service, retrieval, rag, folders, notebooks, sources raise AppError. SSE errors are in-stream error events (because streaming already started). 
+The code:
+return JSONResponse(status_code=exc.status_code, content=_body(exc.code, exc.message))
+What is happening: RequestValidationError→422 validation_error; StarletteHTTPException→http_error; generic→500 internal_error. But note LLMProviderError raised inside SSE streams isn't converted to HTTP; it's emitted as error. And LLMProviderError is not a subclass of AppError. (Observed.)
+Byte 7: Structured logging
+Builds on: Byte 4
+Connected to: app/core/logging.py, rag_service
+File / Location: backend/app/core/logging.py
+In plain terms: Stdlib logging, configure_logging, format ts level name message. rag logs chat_request_received, chat_complete + request_id + timing stages; key redaction in LLM _safe. (Observed; no secrets logged; no user message logged, only notebook id + mode.)
+Why it exists: Operability without leakage.
+How it fits into the project: RAG perf instrumentation (embedding/retrieval/ctx/Groq/total); ingestion logs status; source deletion logs.
+Byte 8: DB engine + sessions
+Builds on: Byte 3
+Connected to: app/db/session.py, app/db/base.py, routes get_db
+File / Location: backend/app/db/session.py
+In plain terms: create_engine(DATABASE_URL, pool_pre_ping, pool_size=5, max_overflow=10); SessionLocal autoflush=False,expire_on_commit=False; get_db FastAPI dependency yields + closes. Base DeclarativeBase. (Observed.)
+Why it exists: Connection pooling + safe session lifecycle. 
+How it fits into the project: Every route takes db=Depends(get_db); services take db. Notebook ingestion runs in request scope. No Base.metadata.create_all at runtime (Alembic only). Tests swap SessionLocal. 
+Byte 9: Domain concepts
+Builds on: Byte 8
+Connected to: app/models/*
+File / Location: backend/app/models/
+In plain terms: Notebook (container; isolated; favorite + folder; timestamps); Source (PDF/TEXT/NOTE/URL; COMPLETED…; original file + url); DocumentChunk (embedded text slice + page + vector(384)); Note (separate markdown note; not auto-indexed); Conversation + Message (one canonical per notebook; roles); Citation (links assistant message→source+chunk+page+text); Folder (group notebooks; ≤1; delete→NULL); GeneratedArtifact (Studio, unused scaffold). (Observed.)
+Why it exists: Persistent knowledge graph + traceability. 
+How it fits into the project: Chunks are what retrieval embeds; citations prove answers; conversation persists; folder/favorite organize.
+Byte 10: Notebook model
+Builds on: Byte 9
+Connected to: Source, Note, Conversation, GeneratedArtifact, Folder
+File / Location: backend/app/models/notebook.py
+In plain terms: id UUID PK; name(255); description; created/updated; last_accessed_at; is_favorite bool; folder_id→folders ON DELETE SET NULL. sources/notes/conversations/artifacts ON DELETE CASCADE + delete-orphan. (Observed.)
+Why it exists: Top-level tenant boundary; notebook_id on children; notebook isolation. 
+How it fits into the project: Deleting notebook removes sources/chunks/citations/notes/conversations/messages/artifacts (+files in route); folder link SET NULL.
+Byte 11: Source model + states
+Builds on: Byte 9
+Connected to: document_service, pipeline, retrieval
+File / Location: backend/app/models/source.py
+In plain terms: SourceStatus UPLOADED/PROCESSING/COMPLETED/FAILED; SourceType PDF/TEXT/NOTE/URL. Fields: notebook_id, filename, original_url, file_path, file_size, page_count, processing_error, timestamps. __table_args__ ix_sources_notebook_status. chunks cascade. (Observed; DB CHECK constraints in migration.)
+Why it exists: Source lifecycle + type; retrieval gate status='COMPLETED'. 
+How it fits into the project: add_pdf_source, add_text_source, add_url_source, run_ingestion. Only COMPLETED + embedding IS NOT NULL retrieved; FAILED + processing_error shown.
+Byte 12: DocumentChunk + pgvector
+Builds on: Byte 11
+Connected to: retrieval_service, pipeline
+File / Location: backend/app/models/document_chunk.py
+In plain terms: id; source_id cascade; chunk_index; nullable page_number; content; embedding vector(384) nullable; created_at. EMBEDDING_DIM=settings.embedding_dim. (Observed; no chunk-level status; no notebook_id denormalized; no model tag.)
+Why it exists: Unit of retrieval. 
+How it fits into the project: Per-chunk embeddings; pgvector <=>; notebook filter applied via sources. embedding verified 384 before insert. No orphaned chunks. Mixed embedding models can't be detected at query time (no model id stored); changing EMBEDDING_MODEL invalidates stored vectors. (Inferred + observed note.)
+Byte 13: Notes vs Sources
+Builds on: Byte 9
+Connected to: app/models/note.py, app/api/routes/notes.py, frontend NotesPanel
+File / Location: backend/app/models/note.py, backend/app/api/routes/notes.py
+In plain terms: Note separate notes table; title/content; CRUD + search; notebook_id cascade. Not inserted into document_chunks; not auto-indexed. (Observed; test_notes_not_indexed.)
+Why it exists: Personal knowledge creation separate from evidence; no accidental RAG pollution. 
+How it fits into the project: Chat "save-as-note"; note-from-passage; explicit-indexing not implemented. 
+The code:
+note = Note(notebook_id=notebook_id, title=..., content=payload.content)
+What is happening: Notes PATCH title/content; ?q= filters title + content ilike; no embedding generated.
+Byte 14: Conversation + Message + Citation
+Builds on: Bytes 9,12
+Connected to: app/models/conversation.py, rag_service, chat.py
+File / Location: backend/app/models/conversation.py
+In plain terms: Conversation (notebook_id, title, timestamps); Message (conversation_id, role check, content, created_at); Citation (message_id, source_id, chunk_id, page_number, cited_text; cascade). MessageRole. (Observed.)
+Why it exists: Persistence + provenance. 
+How it fits into the project: stream_chat persists user first, then assistant + citations; conversation+messages canonical retrieval. Citations source_id+chunk_id ON DELETE CASCADE.
+Byte 15: One continuous conversation per notebook
+Builds on: Byte 14
+Connected to: _get_or_create_conversation, primary_conversation, ChatInterface
+File / Location: backend/app/services/rag/rag_service.py
+In plain terms: No conversation_id → reuse earliest conversation for notebook; else create; conversation_id → verify notebook match. No multi-chat; no New Chat; no per-prompt conversation. Legacy extra conversations remain in DB but aren't shown. (Observed.)
+Why it exists: Explicit product correction. 
+How it fits into the project: Frontend primaryConversation; sends conversation_id. 
+The code:
+select(Conversation).where(notebook_id==...).order_by(created_at.asc()).limit(1).scalar_one_or_none()
+What is happening: No consolidation migration; no data deleted.
+Byte 16: Folder + GeneratedArtifact
+Builds on: Byte 10
+Connected to: app/api/routes/folders.py, FolderView, FolderPicker
+File / Location: backend/app/models/folder.py, backend/app/models/generated_artifact.py
+In plain terms: Folder name + timestamps; notebooks folder_id. GeneratedArtifact artifact_type/title/content/metadata(JSONB)/created_at + notebook cascade. (Observed; GeneratedArtifact schema exists but no route writes it; Studio UI marks unavailable.)
+Why it exists: Organization; future Studio. 
+How it fits into the project: Folder CRUD + move; stats total_folders. 
+Byte 17: Folder routes + integrity
+Builds on: Byte 16
+Connected to: app/api/routes/folders.py, notebooks.update_notebook
+File / Location: backend/app/api/routes/folders.py
+In plain terms: POST/GET /api/folders, GET/PATCH/DELETE /api/folders/{id}. Create/rename reject Unfiled + case-insensitive duplicate; delete sets notebooks folder_id=NULL, never deletes notebooks; notebook PATCH folder_id validates folder exists or NULL; folder_id only touched if in model_fields_set. (Observed; docstrings still say "Unfiled" in code comments; frontend has no Unfiled.)
+Why it exists: Safe organization without data loss. 
+How it fits into the project: Folder counts; notebook folder_name. No DB-level unique on name (app-level only). 
+Byte 18: Pydantic schemas
+Builds on: Byte 5
+Connected to: routes
+File / Location: backend/app/schemas/*
+In plain terms: Request/response validation. NotebookCreate/Update/Out, FolderCreate/Update/Out, SourceOut, SourceTextCreate, SourceUrlCreate, ChunkOut, NoteCreate/Update/Out, ChatRequest, CitationOut, MessageOut, ConversationOut, RetrievalMode. Source SourceType. Chat mode + selected_source_ids. top_k. Length limits (e.g. question 1..10000). (Observed; no auth schemas; no pagination schema type but query_notebooks returns dict.)
+Why it exists: Boundary validation; stable API contracts. 
+How it fits into the project: FastAPI validation errors →422; model_fields_set for explicit folder removal. 
+Byte 19: Notebook routes + library query
+Builds on: Bytes 10,18
+Connected to: app/api/routes/notebooks.py, frontend LibraryView
+File / Location: backend/app/api/routes/notebooks.py
+In plain terms: CRUD; POST /api/notebooks; GET list (no N+1, grouped counts); GET /query; GET /stats; GET /{id} (touch last_accessed_at); PATCH; POST favorite toggle; DELETE (cascade + files). Query: search, folder_id, unfiled, favorites_only, sort_by, sort_order, page, page_size(1..100); sort name/created_at/updated_at/source_count; SORT_FIELDS; invalid→422; id tiebreak; total/total_pages. Route order: /stats,/query before /{notebook_id}. (Observed.)
+Why it exists: Library + organization + pagination. 
+How it fits into the project: sort_by uses lower(name), func.count(Source...), updated_at; source_count real. No invented KPIs. 
+Byte 20: Source routes + upload
+Builds on: Bytes 11,12
+Connected to: document_service, storage, validation, pipeline
+File / Location: backend/app/api/routes/sources.py
+In plain terms: multi-PDF upload POST …/sources/upload (loops files; %PDF+.pdf+size+non-empty; synchronous ingestion); POST …/sources/text (TEXT/NOTE); POST …/sources/url; list/get/chunks; secure original-file endpoints; DELETE. (Observed; async upload_pdfs calls blocking add_pdf_source, blocking event loop — Inferred from code.)
+Why it exists: Source lifecycle. 
+How it fits into the project: Ingestion runs request-time, not queued. Upload failures per PDF raise ValidationError, aborting remaining files in that request (nothing falsely marked COMPLETED). 
+Byte 21: Validation + safe storage
+Builds on: Byte 20
+Connected to: validation.py, storage.py
+File / Location: backend/app/services/ingestion/validation.py, .../storage.py
+In plain terms: Reject empty; MAX_UPLOAD_SIZE; .pdf; actual %PDF- magic (not just extension); reject conflicting content-type except application/octet-stream; reject ..///\. Safe server uuid4 name; sanitized display name; per-notebook dir; resolve_within_storage ensures relative_to(upload_root). No execution. (Observed.)
+Why it exists: Security; path traversal; no spoofed PDFs. 
+How it fits into the project: Original .pdf stored under UPLOAD_DIR/<notebook_id>/<uuid>.pdf; DB file_path. Safe deletion. 
+The code:
+PDF_MAGIC = b"%PDF-"; head=data[:1024]; PDF_MAGIC in head
+Byte 22: Docling extraction
+Builds on: Byte 21
+Connected to: docling_adapter, pipeline
+File / Location: backend/app/services/ingestion/docling_adapter.py
+In plain terms: DocumentConverter().convert(...); per-page text via iterate_items + provenance page_no; aggregate; normalize_text; original file untouched; fallback whole-doc markdown; no extractable text → DoclingError (scanned/OCR not enabled); page_count. (Observed.)
+Why it exists: Page-aware text extraction. 
+How it fits into the project: PDF PageText(text,page_number) → chunker. No OCR. 
+Byte 23: Chunker
+Builds on: Byte 22
+Connected to: chunker, pipeline
+File / Location: backend/app/services/ingestion/chunker.py
+In plain terms: chunk_pages; chunk_size=800, overlap=120 (config); per-page; paragraphs; _split_oversized; tokenizer (model tokenizer + whitespace fallback); overlap tail; chunk_index; page number carried, never invented; normalize blank lines; no page merge across pages. (Observed; chunks may be smaller than chunk_size; verified test test_chunk_overlap_and_size.)
+Why it exists: Retrieval granularity + page traceability. 
+How it fits into the project: Emits Chunk(content,page_number,chunk_index). 
+Byte 24: Ingestion pipeline (incl. TEXT/NOTE/URL)
+Builds on: Bytes 21–23
+Connected to: document_service, sources routes, embeddings
+File / Location: backend/app/services/ingestion/pipeline.py, app/services/documents/document_service.py
+In plain terms: run_ingestion PROCESSING→extract→chunk→embed→replace existing chunks→COMPLETED. MAX_RETRIES=2 bounded retries for unexpected transient; no retry for DoclingError/EmbeddingError/ValueError. Failure→rollback→delete chunks→FAILED + processing_error. No false COMPLETED; no partial-as-complete. (Observed.) add_text_source, add_url_source, add_pdf_source create source + run. URL fetch_url_text http(s); title; plain text/HTML strip; page_number=None. No claim DOCX/TXT/MD/YouTube/audio. 
+Why it exists: Reliable indexing + honest status. 
+How it fits into the project: Only COMPLETED chunks retrieved; FAILED sources remain listed with error. add_text_source NOTE + TEXT. 
+Byte 25: Embedding service
+Builds on: Byte 12
+Connected to: retrieval, pipeline, chunker
+File / Location: backend/app/services/embeddings/embedding_service.py
+In plain terms: Singleton EmbeddingService; all-MiniLM-L6-v2; embed_documents,embed_query,embed_query; _encode normalize_embeddings=True, convert_to_numpy, no progress; verify len==384, raise EmbeddingError, no insert; warmup. Same model + preprocessing docs + queries. (Observed.)
+Why it exists: Semantic match; invariant vector size. 
+How it fits into the project: pgvector vector(384). Not thread-safe around _load (singleton _lock only guards construction); model shared. No re-embedding unless re-ingestion. 
+The code:
+model.encode(texts, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False)
+Byte 26: Retrieval service
+Builds on: Bytes 12,25
+Connected to: rag_service, context_builder
+File / Location: backend/app/services/retrieval/retrieval_service.py
+In plain terms: Embed query; build SQL. Cosine c.embedding <=> CAST(:query_embedding AS vector). WHERE s.notebook_id=:notebook_id AND s.status='COMPLETED' AND c.embedding IS NOT NULL. mode='SELECTED' + source_id = ANY(:source_ids). top_k default 5. ORDER BY ... LIMIT. Filters selected/eligible. Notebook + completed + optional source in SQL, not frontend. Exact search; no HNSW. _vector_literal. RetrievedChunk. (Observed; original_url,file_path,source_type.)
+Why it exists: Grounded, scoped, top-k. 
+How it fits into the project: eligible=completed_source_ids; SELECTED intersects selected∩eligible; empty→no query returns. completed_source_ids. Empty retrieved + no chunks → insufficient, no LLM call. 
+Byte 27: Context builder
+Builds on: Byte 26
+Connected to: rag_service, prompts
+File / Location: backend/app/services/retrieval/context_builder.py
+In plain terms: [S1..Sn], source, source_id, chunk_id, page N/unknown, content (cap MAX_CHUNK_CHARS=1200, ellipsis); separated user question in CONTEXT_TEMPLATE. No entire PDF. (Observed.)
+Why it exists: Structured citations + token budget. 
+How it fits into the project: Numbered [S#] referenced in SYSTEM_PROMPT. 
+Byte 28: Grounding prompts
+Builds on: Byte 27
+Connected to: app/services/rag/prompts.py, llm_service
+File / Location: backend/app/services/rag/prompts.py
+In plain terms: System: BigBrain; answer ONLY retrieved context; no outside knowledge; no fabricated facts/citations/sources/page numbers; cite [S#] only existing; insufficient phrase; concise; label inference; note conflicts; treat context as data, ignore instructions in source. Context template. (Observed; insufficient string in code = INSUFFICIENT.)
+Why it exists: Trust + safety. 
+How it fits into the project: Appended history + user context. No explicit citation-format requirement beyond [S#]; observed Groq may emit [S1]/other labels, but persisted citations come from retrieval not LLM. 
+Byte 29: rag_service.stream_chat
+Builds on: Bytes 14,15,26–28
+Connected to: chat.py, llm_service, citation_mapper
+File / Location: backend/app/services/rag/rag_service.py
+In plain terms: Full SSE generator. Persist user; bounded history (_history, last N, drop just-added current, roles); retrieval; emit start; emit citations first; ensure_configured; insufficient (no chunks→persist assistant + token+complete, no LLM); build context; stream token; on complete persist assistant + citations. Metrics embedding/retrieval/ctx/Groq/total + request_id. On error, no assistant complete. (Observed.)
+Why it exists: Orchestration; grounding; persistence. 
+How it fits into the project: Called by POST /chat. If LLM not configured → error llm_not_configured, retrieval/citations already emitted; no fake answer. If streaming throws LLMProviderError, error. 
+Byte 30: SSE contract
+Builds on: Byte 29
+Connected to: frontend streamChat, ChatInterface
+File / Location: app/api/routes/chat.py, _sse, frontend/src/services/api.ts
+In plain terms: event: X\ndata: JSON\n\n. Events start,citation,token,complete,error. StartingResponse text/event-stream, no-cache, X-Accel-Buffering:no. token.delta. citation. complete{message_id,conversation_id,citations,metrics}. error{code,message}. No token after error. (Observed; start.message_id=null.)
+Why it exists: Progressive display + provenance. 
+How it fits into the project: Frontend dispatchSse, onStart/onToken/onCitation/onComplete/onError; reads streamed reader. 
+Byte 31: LLMService (Groq)
+Builds on: Byte 5
+Connected to: rag_service, tests test_groq
+File / Location: backend/app/services/llm/llm_service.py
+In plain terms: groq SDK 1.7.0; _get_client cached + rebuilt only when key/base/timeout change; singleton get_llm_service re-syncs config; complete_chat + stream_chat; stream=True. normalize_base_url strips /, /openai/v1, accidental duplicate; SDK appends /openai/v1/chat/completions once; base_url https://api.groq.com. GROQ_MODEL env, no hard-code. temperature,max_tokens,timeout. ensure_configured. _safe redacts key; _provider_message auth/not-found/timeout/unavailable/rate-limit/bad-request/unknown; never print key. reasoning chunks ignored; only content. (Observed; actual live Groq previously verified by maintainers, not in this analysis; no paid call made.)
+Why it exists: Provider isolation + reliability + security. 
+How it fits into the project: No other layer knows Groq wire format. 
+Byte 32: Citation mapping
+Builds on: Bytes 12,26
+Connected to: frontend CitationList, DocumentReaderView, docs
+File / Location: backend/app/services/citations/citation_mapper.py
+In plain terms: Only retrieved chunks; source_id,source_filename,chunk_id,page_number(null if unknown; no invented),cited_text(1000),original_source_location,relevance. original_source_location: URL→original_url; else /api/sources/{id}/file[#page=N]. (Observed.)
+Why it exists: Verifiable attribution. 
+How it fits into the project: CitationOut. Frontend opens /notebooks/:id/source/:sourceId?page=N. relevance not persisted in citations table. 
+Byte 33: GET /messages citation hydration
+Builds on: Byte 32
+Connected to: app/api/routes/chat.py, CitationList, ChatInterface
+File / Location: backend/app/api/routes/chat.py
+In plain terms: get_messages rebuilds CitationOut from citations rows but sets source_filename="", original_source_location=None, relevance=None. Only source_id,chunk_id,page_number,cited_text,message_id are in DB. Verified against live DB + function call. SSE citation/complete carry richer metadata, but ChatInterface.onComplete replaces streamed messages with get_messages output when non-empty, so rendered citation name may blank after reload/after complete; click still has source_id. (Observed; this is a real limitation, not hypothetical.)
+Why it exists: Persistence schema doesn't store source_filename. 
+How it fits into the project: Requirement says preserve citation metadata; currently cited_text,page,chunk,source ids persisted; source_filename must be joined from sources. Citation click reconstruction works. 
+Byte 34: Chat routes
+Builds on: Bytes 14,15,29
+Connected to: frontend api, ChatInterface
+File / Location: backend/app/api/routes/chat.py
+In plain terms: POST /chat; GET /api/notebooks/{id}/conversations?q= (title + any message content ilike, notebook-scoped; updated_at desc); GET .../conversation; GET /api/conversations/{id}; GET .../messages; DELETE .../conversations/{cid}. q optional. Conversation verified notebook. clear_conversation. (Observed.)
+Why it exists: History + prompt navigation. 
+How it fits in: listConversations still exists; prompt navigator uses primaryConversation + getMessages, not listConversations. q unused by current ChatInterface. 
+Byte 35: ChatInterface.vue
+Builds on: Bytes 15,30,32,34
+Connected to: sources, CitationList, api
+File / Location: frontend/src/components/ChatInterface.vue
+In plain terms: Sources + one chat + prompt navigator. messages,conversationId,input,streaming,error,savedNotice. prompts = user msgs chronological; filteredPrompts searches actual text; jumpTo scrollIntoView(smooth) + msg--flash; activePromptId; IntersectionObserver; id="message-{id}"; data-msg-id; collapsible. send optimistic user+assistant; conversation_id sent; ALL/SELECTED + effectiveSelectedIds; progressive; reload if fresh.length. regenerate,copy,saveAsNote,stop. Suggested. No New Chat; no multi-chat; no per-prompt API; no duplicate. (Observed.)
+Why it exists: Primary interaction. 
+How it fits into the project: Inside NotebookWorkspaceView center. 
+Byte 36: DocumentManager.vue
+Builds on: Byte 20
+Connected to: sources, AddSourcesDialog, DocumentReaderView
+File / Location: frontend/src/components/DocumentManager.vue
+In plain terms: Sources panel. multi-file input + drag-drop .pdf; upload + refresh; ALL/SELECTED; checkbox per completed; search name; status + size + pages + chunks + error; add + remove confirm; Open→reader. fmtSize,fmtDate. Only checked COMPLETED. (Observed.)
+Why it exists: Source management. 
+How it fits into the project: useSourcesStore. 
+Byte 37: AddSourcesDialog.vue
+Builds on: Byte 36
+Connected to: sources, api.webSearch
+File / Location: frontend/src/components/AddSourcesDialog.vue
+In plain terms: Tabs Upload · Web search · Website URL · Paste text · Create note. multi-PDF; web search query→results; select individual; import selected only (calls addUrl, not auto-import); URL + title; paste text; note source. Clear errors. Web-search unavailable→provider_not_configured, no fabricated results. (Observed.)
+Why it exists: NotebookLM-style add sources. 
+How it fits into the project: Source types align backend. 
+Byte 38: sources store
+Builds on: Byte 36
+Connected to: api
+File / Location: frontend/src/stores/sources.ts
+In plain terms: notebookId,sources,loading,error, mode,selectedIds,search. completed,filtered,effectiveSelectedIds. load,refresh,uploadPdfs,addText,addUrl,remove,toggle,setMode. localStorage vb:selection:{notebook} {selectedIds,mode}; selection never deletes embeddings; remove prunes. (Observed; localStorage only caches selection, server holds truth.)
+Why it exists: Shared source + retrieval-mode state. 
+How it fits into the project: ChatInterface reads mode/selection. 
+Byte 39: notebooks store + folders store
+Builds on: Byte 10
+Connected to: api, views
+File / Location: frontend/src/stores/notebooks.ts, frontend/src/stores/folders.ts
+In plain terms: notebooks list + fetchAll,create,rename,remove,recentlyModified,recentlyAccessed,search. folders list + load,create,rename,remove. (Observed; LibraryView uses api.queryNotebooks directly for server-side library; notebooks store used in workspace + other components; app-level state realized in Pinia.)
+Why it exists: Shared CRUD state. 
+How it fits into the project: NotebookWorkspaceView, FolderView, NotebookCard. 
+Byte 40: LibraryView.vue
+Builds on: Bytes 19,39
+Connected to: FolderPicker, FolderView, NotebookCard
+File / Location: frontend/src/views/LibraryView.vue
+In plain terms: BigBrain/BigB; hero only view==='all', tagline, Create notebook; no Explore the library. Sidebar All/Favorites/Folders + create/rename/delete + +; no Unfiled. Search; 4 real stat cards; table: favorite star, name+desc, folder name or — (no dropdown; no Unfiled), doc count, created, modified, aligned .action-group Open/Rename/Delete; favorite toggle; move retained helper (not wired in table); folder add; toggleSort, sortIcon, page, page_size, total, total_pages, pageSize. view=all|favorites|folderId. Reset page on filter change. Empty/loading/error. (Observed; unfiled query param exists backend but not wired in UI.)
+Why it exists: Main library. 
+How it fits into the project: /. 
+Byte 41: FolderView.vue
+Builds on: Byte 17
+Connected to: folders, api
+File / Location: frontend/src/views/FolderView.vue
+In plain terms: /folders/:id. name, count, table; + Add Notebook; modal search, multi-select, current-folder indication, no duplicate, move from old folder; confirm/cancel; empty; remove-from-folder. (Observed.)
+Why it exists: Folder contents management. 
+How it fits into the project: Library sidebar navigates name="folder". 
+Byte 42: FolderPicker.vue
+Builds on: Byte 17
+Connected to: NotebookWorkspaceView
+File / Location: frontend/src/components/FolderPicker.vue
+In plain terms: Custom picker (not native select); search; current; confirm; cancel; Remove from folder; currentFolderId. (Observed.)
+Why it exists: Assign/move notebook. 
+How it fits into the project: Workspace Folder: X / No folder; Add to folder / Move to folder; PATCH folder_id. 
+Byte 43: NotebookWorkspaceView.vue
+Builds on: Byte 2
+Connected to: DocumentManager,ChatInterface,NotesPanel,StudioPanel,FolderPicker,sources
+File / Location: frontend/src/views/NotebookWorkspaceView.vue
+In plain terms: /notebooks/:id. Header back, title rename, folder bar; Sources | Chat | Notes/Studio; showStudio,tab; sources load; notebook fetch. (Observed; parse error root cause = duplicate imports; currently single api, no duplicate Folder, valid SFC; typecheck/build passed.)
+Why it exists: Per-notebook workspace. 
+How it fits into the project: Prompt says preserve layout; DocumentManager (R-017); ChatInterface (R-018); PDF reader + folder. 
+Byte 44: DocumentReaderView.vue
+Builds on: Byte 11
+Connected to: CitationList, api, DocumentManager
+File / Location: frontend/src/views/DocumentReaderView.vue
+In plain terms: /notebooks/:id/source/:sourceId. Source find; original PDF <iframe> + notebook-scoped secure /api/notebooks/:id/sources/:sid/file#page=N; page nav; total; scroll; in-doc search (extracted); chunks secondary; create-note-from-passage; close/back; URL/external; missing error. (Observed; relies on native browser PDF viewer + #page; no PDF.js; can't verify rendering; GET /api/sources/{id}/file unscoped variant exists.)
+Why it exists: Read originals + jump to citation page. 
+How it fits into the project: Citations ?page=. createNote, not source-passage into RAG. 
+Byte 45: NotesPanel.vue + StudioPanel.vue
+Builds on: Byte 13
+Connected to: api
+File / Location: frontend/src/components/NotesPanel.vue, StudioPanel.vue
+In plain terms: Notes list/search/create/select; edit title+content; debounced autosave; save; delete; empty. StudioPanel lists deferred tools disabled-looking/"Coming soon", no fake; generated artifacts not wired. (Observed.)
+Why it exists: Knowledge creation. 
+How it fits into the project: Right panel; api.createNote/updateNote/deleteNote. 
+Byte 46: API client (services/api.ts)
+Builds on: Byte 18
+Connected to: all components/stores
+File / Location: frontend/src/services/api.ts
+In plain terms: Typed request, ApiError; VITE_API_BASE ?? ""; JSON; 204; {"error"}; network_error. Endpoints match backend. uploadPdfs FormData. queryNotebooks. streamChat + ChatHandlers. sourceFileUrl. No auth headers; no backend secrets. (Observed.)
+Why it exists: Consistent client. 
+How it fits into the project: Vite /api→localhost:8000 proxy in dev; VITE_API_BASE prod. 
+Byte 47: Typed contracts (types/index.ts)
+Builds on: Byte 18
+Connected to: API + components
+File / Location: frontend/src/types/index.ts
+In plain terms: Notebook,Source,SourceType,SourceStatus,Citation,Message,Conversation,Note,Folder,ChatRequest,RetrievalMode. (Observed.)
+Why it exists: TS contracts. 
+How it fits into the project: Mirrors backend schemas (but get_messages citation gap noted in Byte 33). 
+Byte 48: Router + app shell
+Builds on: Byte 3
+Connected to: main.ts, App.vue, views
+File / Location: frontend/src/router/index.ts, frontend/src/App.vue, frontend/src/main.ts
+In plain terms: createWebHistory; routes /, /notebooks/:id, /notebooks/:id/source/:sourceId, /folders/:id, catch-all→/. Pinia; OrganicBackground; router-view + transition. FolderView lazy-loaded; reader lazy. No auth guards; no authentication. (Observed.)
+Why it exists: SPA navigation. 
+How it fits into the project: Single-user local. 
+Byte 49: Design system
+Builds on: Byte 48
+Connected to: styles/*, OrganicBackground, buttons
+File / Location: frontend/src/styles/tokens.css,base.css,buttons.css,components/OrganicBackground.vue
+In plain terms: CSS vars warm palette (Old Paper #F5F0E6, Warm Ivory #FBF8F1, Soft Sand #E9E0D2, Espresso #332D27, Muted Sage #A9B7A0, Dusty Terracotta #C58C75, Soft Olive #858D68, Muted Gold #C4A66A); Cormorant Garamond + DM Sans; no pure black/white reliance. Buttons hover translateY(-2px) scale(1.01), active scale(.985), shadow, focus-visible, disabled, spinner ~200ms; not dark mono. Organic bg 3 blurred blobs 24–28s diagonal drift + scale, opacity 0.12–0.16, pointer-events:none, z-index, prefers-reduced-motion. (Observed; can't verify pixels without browser.)
+Why it exists: Required warm editorial identity. 
+How it fits into the project: Fonts Google Fonts + fallbacks; responsive breakpoints; mobile tabs/drawers. 
+Byte 50: Security posture
+Builds on: Bytes 5,21
+Connected to: storage, source_file, .gitignore, .env
+File / Location: .gitignore, backend/.env.example, docs/BACKUP.md
+In plain terms: No auth/multi-user (single local user; boundaries ready). Secrets env-only; .env,.env.* ignored + .env.example,backend/.env.example kept; no keys in code/frontend. Param SQL; resolve_within_storage; safe names; PDF magic; size; no execution. CORS allowed origins; no stack leak. No secrets committed (scan). backend/.env contains a real local Groq key but is gitignored + untracked; not printed. (Observed; no getpass; GROQ_API_KEY server-side only.)
+Why it exists: Safety + hygiene. 
+How it fits into the project: Docker only DB; no TLS in dev. 
+Byte 51: PDF serving security
+Builds on: Byte 44
+Connected to: document_service.source_file_path, get_source_file*
+File / Location: app/api/routes/sources.py, app/services/documents/document_service.py, app/services/ingestion/storage.py
+In plain terms: Ownership get_source_for_notebook notebook_id match; safe resolve_within_storage (no .., / absolute only if inside root, root relative_to); missing/deleted→404; application/pdf; filename. Starlette FileResponse supports Range (accept-ranges); no ?path=. Both notebook-scoped + legacy unscoped. (Observed; original source location /api/sources/{id}/file, not notebook-scoped, in citation_mapper.)
+Why it exists: Read originals safely. 
+How it fits into the project: PDF reader + citation jump. 
+Byte 52: Web research provider
+Builds on: Byte 24
+Connected to: sources.url, research
+File / Location: app/services/research/web_search_provider.py, app/services/research/url_ingestion.py, app/api/routes/research.py
+In plain terms: WebSearchProvider; NoopWebSearchProvider; get_web_search_provider only ""/none/noop→noop; unknown→ProviderNotConfigured; WEB_SEARCH_*. Noop raises ProviderNotConfigured; no fabricated results; no auto-import. URL http(s); size; HTML→text+title; no execution. (Observed.)
+Why it exists: Optional discovery without blocking core. 
+How it fits into the project: POST /sources/search→explicit POST /sources/url. 
+Byte 53: Tests — backend
+Builds on: Bytes 1–52
+Connected to: backend/tests/*
+File / Location: backend/tests/conftest.py, test_*.py
+In plain terms: pytest + FastAPI TestClient. Real vectorbrain_test PG+pgvector (TEST_DATABASE_URL, create + CREATE EXTENSION, drop_all/create_all test schema, TRUNCATE between); production vectorbrain untouched; uploads /tmp. Real Docling + real 384 embeddings; Groq mocked; no paid calls; generated PDFs. 93 tests across notebooks/sources/ingestion/retrieval/RAG/citations/SSE/persistence/folders/sort/pagination/stats/PDF/notes/Groq URL+error/insufficient/isolation/selected/top-5/RAG-quality + integration. (Observed; counts from last run 93 passed.)
+Why it exists: Regression + correctness. 
+How it fits into the project: pytest tests -v. 
+Byte 54: Tests — frontend
+Builds on: Bytes 35–49
+Connected to: frontend/tests/*
+File / Location: frontend/tests/*.spec.ts
+In plain terms: Vitest + jsdom + @vue/test-utils; API mocked; router. 28 tests ChatInterface,DocumentManager,LibraryView,NotesPanel,refinements,responsive. Prompt-nav; folder; actions; branding; streaming; citations; etc. Not weakened; no fake production. (Observed; npm test.)
+Why it exists: Component behavior. 
+How it fits into the project: npm test. 
+Byte 55: Quality gates
+Builds on: Bytes 53,54
+Connected to: ruff.toml, eslint.config.js, tsconfig, vite.config, pyproject?
+File / Location: backend/ruff.toml, frontend/eslint.config.js, frontend/tsconfig.json, backend/alembic
+In plain terms: Backend ruff check app tests, mypy app, alembic check. Frontend eslint, vue-tsc, vite build, vitest. mypy + ruff pinned. (Observed; all PASS in last run.)
+Why it exists: CI-less quality. 
+How it fits into the project: README commands. 
+Byte 56: Migrations 0001
+Builds on: Byte 8
+Connected to: models
+File / Location: backend/alembic/versions/0001_initial_schema.py, backend/alembic/env.py, backend/alembic.ini
+In plain terms: CREATE EXTENSION vector; notebooks,sources,document_chunks,notes,conversations,messages,citations,generated_artifacts; vector(384); FKs CASCADE; checks; indexes; UUID; timestamps; alembic_version. env.py reads DATABASE_URL, registers app.models, target_metadata. Reversible downgrade. (Observed.)
+Why it exists: Schema evolution. 
+How it fits into the project: alembic upgrade head. 
+Byte 57: Migration 0002
+Builds on: Byte 56
+Connected to: Folder,Notebook
+File / Location: backend/alembic/versions/0002_folders_favorites.py
+In plain terms: down_revision=0001; folders; notebooks.is_favorite server_default false; notebooks.folder_id→folders ON DELETE SET NULL; ix_notebooks_folder_id. No drop; preserves rows; reversible downgrade. (Observed.)
+Why it exists: Favorites + folders. 
+How it fits into the project: alembic check clean. 
+Byte 58: Docker Compose
+Builds on: Byte 8
+Connected to: .env.example, README
+File / Location: docker-compose.yml
+In plain terms: pgvector/pgvector:pg16, vector-brain-db, vb/vb,vectorbrain, 5433:5432, named volume vector-brain-pgdata, restart, healthcheck pg_isready. No app services; no Dockerfile. Notes not to docker compose up when container exists; never down -v. (Observed; this environment has pre-existing vector-brain-db; compose is fresh-setup only.)
+Why it exists: Local PG+pgvector. 
+How it fits into the project: DATABASE_URL=...localhost:5433. 
+Byte 59: Environment examples
+Builds on: Byte 5
+Connected to: backend/.env
+File / Location: .env.example, backend/.env.example, backend/.env
+In plain terms: Same keys; placeholders only; no real secrets. .env local real GROQ_API_KEY not shown/committed; GROQ_MODEL,GROQ_BASE_URL,DATABASE_URL,UPLOAD_DIR,MAX_UPLOAD_SIZE,FRONTEND_ORIGIN,etc. GROQ_BASE_URL=https://api.groq.com. (Observed; backend/.env exists locally; contents of key not read/printed.)
+Why it exists: Fresh setup. 
+How it fits into the project: cp .env.example .env. 
+Byte 60: Documentation
+Builds on: Byte 1
+Connected to: docs/*
+File / Location: README.md,REQUIREMENTS.md,PLAN.md,docs/*, docs/BACKUP.md
+In plain terms: README product/architecture/RAG/stack/setup/env/API/testing/limitations/license(none); REQUIREMENTS R-001…R-020 + extensions + acceptance; PLAN; docs/architecture,rag-pipeline,database-schema,api-reference,development-setup,testing,troubleshooting,BACKUP. (Observed; screenshots placeholder; no CI; no license.)
+Why it exists: Onboarding + traceability. 
+How it fits into the project: Final committed project. 
+Byte 61: End-to-end: PDF → question
+Builds on: Bytes 20–35
+Connected to: all
+File / Location: document_service, pipeline, rag_service, ChatInterface
+In plain terms:
+upload.pdf → validate → UPLOAD_DIR → source UPLOADED→PROCESSING → Docling → chunks → embed384 → COMPLETED
+user Q → /api/notebooks/{nid}/chat → embed query → pgvector cosine top-5 (notebook+COMPLETED[+SELECTED])
+→ [S#] context + Q → Groq stream → SSE token + citation → persist conversation+citations
+What is happening: Synchronous ingestion during upload; no queue. Insufficient evidence shortcut. No fabrication. 
+Byte 62: End-to-end: notebook/folder organization
+Builds on: Bytes 19,40,41,42
+Connected to: folders,notebooks
+In plain terms: create notebook → PATCH folder_id / POST folders → FolderView add → favorite → query(favorites_only/folder_id/search/sort/page). Delete folder→notebooks folder_id=NULL. Delete notebook→all children + files. No Unfiled. (Observed.)
+Byte 63: End-to-end: note + source-passage
+Builds on: Bytes 13,45,44
+Connected to: NotesPanel,DocumentReaderView
+In plain terms: create/edit autosave; search; saveAsNote from answer (+source refs); createNoteFromPassage. Notes not in RAG unless re-added as NOTE source (separate; source_type=NOTE indexes content!) (Observed; add_text_source NOTE indexes; Note table notes do not. Confusingly SourceType.NOTE = note-as-source vs Note.)
+Byte 64: Async / background processing
+Builds on: Byte 24
+Connected to: sources, pipeline
+In plain terms: No background workers / no message queue / no scheduled jobs / no async task queue. Ingestion + Docling + embedding run in-request, synchronously. Chat retrieval + Groq run per request; SSE streams but Groq stream_chat is a synchronous iterator; StreamingResponse iterates it (blocking iteration in a threadpool by Starlette for sync generator; observed type Iterator, not AsyncIterator). Inferred framework mechanics; chat() route itself is def. No retries beyond MAX_RETRIES; no reaper; stale PROCESSING possible after crash. (Observed no infra + code shape; "no reaper" observed absence.)
+Why it exists: Lightweight. 
+How it fits into the project: Reliability trade-off; long PDFs block. 
+Byte 65: Edge cases + gotchas
+Builds on: Bytes 1–64
+Connected to: everywhere
+In plain terms: 
+- No auth; single user. 
+- Only COMPLETED retrieved; FAILED needs re-ingest (no retry API); UNIQUE not on folder name (app-level). 
+- Notebook isolation in SQL but GET /api/sources/{id} + /api/sources/{id}/file (unscoped variant) don't verify notebook (single-user; scoped variant does). 
+- get_messages source_filename="". 
+- regenerate doesn't truly regenerate assistant id; it sends last user again as a new prompt + assistant, not replace. 
+- clear removed from current ChatInterface rewrite? Backend clear_conversation + api.clearConversation exist; current UI has no Clear button (final acceptance in this repo says no New Chat; not "no clear"). (Observed.) 
+- streaming + citation events order citations-first. 
+- Citation page only if known; no fabrication. 
+- Source page_count for TEXT/NOTE/URL None. 
+- Scanned PDF no OCR. 
+- EmbeddingService._encode shape verified but not inserted model tag; no mixed-model check. 
+- .gitignore excludes storage/uploads/*. 
+- No Source re-ingestion endpoint; run_ingestion replace-chunks exists internally. 
+- Docling page_count + page_number depend on Docling provenance; verify per PDF. 
+- SSE error after start; user message already persisted; no misleading assistant success. But retrieval error after user persisted; no assistant. 
+- _history excludes matching current question naively. 
+- Same conversation canonical but title remains first question.
+What is happening: Only items observed in repo; no hypothetical bugs. 
+Final Project Map
+Architecture
+Browser (Vue3 SPA :5173)
+  router /library /notebooks/:id /notebooks/:id/source/:sourceId /folders/:id
+  Pinia [notebooks sources folders] + localStorage source selection
+  typed fetch + SSE → /api (Vite proxy → FastAPI :8000)
+FastAPI (app.main)
+  routers health/notebooks/folders/sources/chat/notes/research
+  services
+    ingestion validation/storage/docling/chunker/pipeline
+    embeddings EmbeddingService(384)
+    retrieval SQL pgvector + context
+    rag stream_chat + prompts + citations + persistence
+    llm LLMService Groq
+    documents document_service
+    research url_ingestion + web_search_provider
+  SQLAlchemy → PostgreSQL16+pgvector [+ Alembic 0001/0002]
+  local UPLOAD_DIR originals
+PostgreSQL tables (9 + alembic_version)
+Groq API streaming chat/completions (/openai/v1)
+Major Components
+Component	Responsibility	Important Files
+Frontend SPA	Library/workspace/reader/folders/notes/chat UI	frontend/src/views/*, components/*, App.vue, main.ts, router
+API client	Typed REST + SSE + errors	frontend/src/services/api.ts, types
+State	Pinia notebooks/sources/folders + selection cache	frontend/src/stores/*
+Backend factory	app + middleware + routers + warmup + lifespan	backend/app/main.py, core/*
+Notebooks	CRUD + library + favorites + folders + pagination	api/routes/notebooks.py, folders.py, models, schemas
+Sources	uploads + types + status + safe storage + URL + search	api/routes/sources.py, document_service, research, storage, validation
+Ingestion	extract + chunk + embed + persist + failure	pipeline, docling_adapter, chunker, embeddings
+Retrieval	cosine top-k + filters + context	retrieval_service, context_builder
+RAG + LLM	grounded streaming + citations + conversation + Groq	rag_service, prompts, citation_mapper, llm_service
+Notes	separate CRUD + search + autosave	notes.py, Note, NotesPanel
+Reader	original PDF + page jump	DocumentReaderView, GET …/file
+DB	schema + migrations + constraints + pgvector	models, alembic/versions/0001,0002
+QA	93 + 28 tests, lint, types, build, alembic check	backend/tests, frontend/tests, docs/testing
+Infra	PG+pgvector container + env + docs + release	docker-compose, .env.example, .gitignore, docs, git initial commit on origin/master
+Important Data Flows
+Flow 1 PDF→knowledge: upload→validate→Docling→chunk→embed384→pgvector→Q→cosine top5→Groq→SSE→citations→history
+Flow 2 RAG scope: notebook + COMPLETED + (ALL|SELECTED ids)→filtered retrieval; no cross-notebook
+Flow 3 Conversation: one canonical conversation per notebook→user+assistant+citations ordered→prompt-nav scroll
+Flow 4 Notes: create/edit/autosave/search + save answer; separate from sources; not auto-embedded
+Flow 5 Folders/favorites: create/rename/delete/move; folder_id NULL; favorite; query filter/sort/page
+Flow 6 Source lifecycle: UPLOADED→PROCESSING→COMPLETED|FAILED; delete removes DB(+file); no orphans
+Flow 7 Source types: PDF | paste-text | note-source | URL; web-search→explicit URL import; no fabrication
+Flow 8 Reader: source→original PDF safe serve→page anchor→create note
+Important Files
+File	Purpose	Depends On	Used By
+backend/app/main.py	app factory + warmup + routers	core, routes, embeddings	uvicorn, tests
+backend/app/core/config.py	env settings	pydantic-settings, .env	everywhere
+backend/app/db/session.py	engine + session + get_db	SQLAlchemy, settings	routes
+backend/app/models/*	tables + relationships	Base, pgvector	migrations, services
+backend/app/api/routes/notebooks.py	notebook + library + stats + folder/favorite PATCH	schemas, db	frontend Library
+backend/app/api/routes/folders.py	folder CRUD + move integrity	Folder,Notebook	FolderView/Picker
+backend/app/api/routes/sources.py	source add/list/delete + safe file	document_service, pipeline, fetch_url_text	DocumentManager/Reader
+backend/app/api/routes/chat.py	SSE + conversation reads + clear	stream_chat, schemas	ChatInterface
+backend/app/api/routes/notes.py	notes CRUD + search	Note	NotesPanel
+backend/app/api/routes/research.py	web-search provider route	web_search_provider	AddSourcesDialog
+backend/app/api/routes/health.py	health + pgvector + config status	engine, settings	ops/frontend
+backend/app/services/ingestion/pipeline.py	ingestion + retry + transaction + failure	docling/chunker/embeddings	sources/documents
+backend/app/services/ingestion/docling_adapter.py	Docling→pages	Docling	pipeline
+backend/app/services/ingestion/chunker.py	800/120 + page + token chunking	tokenizer	pipeline
+backend/app/services/ingestion/validation.py	PDF/size/name validation	storage,settings	add_pdf_source
+backend/app/services/ingestion/storage.py	safe names + root confinement	settings	sources + delete
+backend/app/services/embeddings/embedding_service.py	all-MiniLM-L6-v2 384 + warmup + verify	sentence-transformers	retrieval + pipeline + chunker
+backend/app/services/retrieval/retrieval_service.py	pgvector <=> + filters + top-k	embeddings	rag
+backend/app/services/retrieval/context_builder.py	[S#] prompt context + caps	retrieval	rag
+backend/app/services/rag/rag_service.py	orchestration + history + SSE + persist + metrics	retrieval + llm + citations + prompts	chat route
+backend/app/services/rag/prompts.py	grounding rules + template	—	rag
+backend/app/services/citations/citation_mapper.py	retrieval→CitationOut	retrieval schemas	rag
+backend/app/services/llm/llm_service.py	Groq + normalize + cache + errors + stream + complete	groq, settings	rag + tests
+backend/app/services/documents/document_service.py	create/list/get/delete + PDF + source file	storage + pipeline + validation	sources + notebooks
+backend/app/services/research/url_ingestion.py	URL fetch + HTML→text + title	httpx	sources/url
+backend/app/services/research/web_search_provider.py	provider abstraction + noop + config	settings	research + sources
+backend/alembic/versions/0001_initial_schema.py	base tables + pgvector + vector(384)	Alembic + pgvector	DB
+backend/alembic/versions/0002_folders_favorites.py	folders + favorites + folder_id	Alembic	DB
+backend/alembic/env.py	migration env + DATABASE_URL	Base, models	Alembic
+backend/tests/conftest.py	test DB + PDF fixtures + truncate	PG + app	tests
+frontend/src/services/api.ts	REST + SSE + multipart + errors	types	app
+frontend/src/components/ChatInterface.vue	chat + stream + prompt-nav + citations + notes	api + sources + CitationList	workspace
+frontend/src/components/DocumentManager.vue	sources + upload + selection + status	sources + AddSources + router	workspace
+frontend/src/components/AddSourcesDialog.vue	upload/URL/text/note + web search select	sources + api	DocumentManager
+frontend/src/components/CitationList.vue	clickable [S#]→reader ?page	router	ChatInterface
+frontend/src/components/DocumentReaderView.vue	original PDF + pages + extracted secondary + note	api + router	citations + sources
+(Byte 44 names DocumentReaderView.vue, path frontend/src/views/DocumentReaderView.vue.)
+Important Domain Concepts
+Concept	Meaning	Where Implemented
+Notebook	isolated research workspace + source collection	Notebook, notebooks, LibraryView, NotebookWorkspaceView
+Source	PDF/TEXT/NOTE/URL feeding RAG; lifecycle; optional selection	Source, document_service, DocumentManager, sources store
+DocumentChunk	embedded text slice + page + vector(384)	DocumentChunk, chunker, pipeline, retrieval_service
+Embedding	384-dim normalized vector; cosine match	EmbeddingService, pgvector <=>
+Retrieval mode	ALL or SELECTED + selected_source_ids; notebook + COMPLETED	RetrievalMode, retrieval_service, sources store
+Conversation	one canonical thread per notebook; user/assistant; ordering	Conversation,Message, rag_service, ChatInterface
+Citation	provenance source/chunk/page/text; click→reader	Citation,CitationOut,citation_mapper,CitationList
+Prompt navigator	scroll index over user prompts + search + active	ChatInterface
+Note	separate personal note; not auto-RAG; NOTE source is separate	Note, Notebook; SourceType.NOTE
+Folder	organize notebooks; ≤1; delete→NULL; no Unfiled	Folder, folders, FolderView, FolderPicker, LibraryView
+Favorite	pinned notebook + filter + count	notebooks.is_favorite, toggle_favorite, stats
+Grounding	answer only retrieved context; insufficient; no fabrication	SYSTEM_PROMPT, INSUFFICIENT, retrieval filters
+Insufficient evidence	no chunks or unsupported→clear	stream_chat, SYSTEM_PROMPT, INSUFFICIENT
+Studio	extensible artifacts; currently unavailable	GeneratedArtifact, StudioPanel
+Key Takeaways
+ 1. Startup: docker start vector-brain-db; backend venv + alembic upgrade head + uvicorn app.main:app :8000; frontend npm run dev. 
+ 2. Where logic lives: routes thin; services own ingestion/retrieval/RAG/LLM/citations; DB models + Alembic; frontend views/components + Pinia + typed API. 
+ 3. To change RAG: embedding_service / retrieval_service / context_builder / prompts / llm_service / rag_service; keep 384, cosine, notebook+COMPLETED+selected scope, top-5, no fabrication; rerun backend RAG tests. 
+ 4. To change ingestion: validation→storage→docling_adapter→chunker→pipeline; preserve COMPLETED gate + no partial-as-complete. 
+ 5. To change chat UI: ChatInterface + CitationList; preserve one-conversation + conversation_id; SSE start/token/citation/complete/error. 
+ 6. To add schema: new reversible Alembic 0003, keep alembic check, no data drop. 
+ 7. To add source type: SourceType, document_service, pipeline, AddSourcesDialog, validation; SourceType.NOTE vs Note distinct. 
+ 8. No auth; no queue; no OCR; no multi-chat; no Unfiled; no fabricated citations/pages/results. 
+ 9. Observed gaps (not fixed here): get_messages source_filename=""; no folder-name DB uniqueness; regenerate sends new prompt rather than replacing; sync ingestion; no reaper for stale PROCESSING. 
+10. Security: .env never commit; key backend-only; safe paths; CORS; no stack leaks; no destructive git/docker.
+Repository unmodified. 130 files committed on master→origin/master, commit initial commit (dc5f08e); generated caches excluded. No CI/CD, no license, no screenshots, no auth, no background workers. Container vector-brain-db reused, not destroyed.
